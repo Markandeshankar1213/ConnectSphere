@@ -1,0 +1,277 @@
+// ConnectSphere Prisma Schema
+// Implements all 14 relational tables from Section 9 of the Project Synopsis.
+// Uses SQLite for zero-cost local development; switch provider to "postgresql" for production.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// 1. Users
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  avatarUrl    String?
+  bio          String?
+  role         String   @default("USER") // USER | PLATFORM_ADMIN
+  status       String   @default("OFFLINE") // ONLINE | AWAY | BUSY | OFFLINE
+  isVerified   Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  ownedWorkspaces    Workspace[]          @relation("WorkspaceOwner")
+  workspaceMembers   WorkspaceMember[]
+  conversationMembers ConversationMember[]
+  messages           Message[]
+  messageReads       MessageRead[]
+  initiatedCalls     Call[]               @relation("CallHost")
+  callParticipants   CallParticipant[]
+  notifications      Notification[]
+
+  @@index([email])
+  @@map("Users")
+}
+
+// 2. Workspaces
+model Workspace {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  inviteCode  String   @unique
+  ownerId     String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner    User              @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members  WorkspaceMember[]
+  channels Channel[]
+  calls    Call[]
+
+  @@index([ownerId])
+  @@map("Workspaces")
+}
+
+// 3. Workspace_Members
+model WorkspaceMember {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        String   @default("MEMBER") // OWNER | ADMIN | MEMBER
+  joinedAt    DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId])
+  @@map("Workspace_Members")
+}
+
+// 4. Channels
+model Channel {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  type        String   @default("PUBLIC") // PUBLIC | PRIVATE | ANNOUNCEMENT
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversation Conversation?
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+  @@map("Channels")
+}
+
+// 5. Conversations
+model Conversation {
+  id        String   @id @default(cuid())
+  type      String   @default("DIRECT") // DIRECT | GROUP | CHANNEL
+  title     String?
+  channelId String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  channel  Channel?             @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  members  ConversationMember[]
+  messages Message[]
+  calls    Call[]
+
+  @@map("Conversations")
+}
+
+// 6. Conversation_Members
+model ConversationMember {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  role           String   @default("MEMBER") // ADMIN | MEMBER
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@map("Conversation_Members")
+}
+
+// 7. Messages
+model Message {
+  id             String    @id @default(cuid())
+  conversationId String
+  senderId       String
+  content        String
+  messageType    String    @default("TEXT") // TEXT | FILE | SYSTEM | CALL_EVENT
+  replyToId      String?
+  reactionsJson  String    @default("{}") // JSON map of emoji -> userId[]
+  isEdited       Boolean   @default(false)
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  conversation Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User          @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo      Message?      @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]     @relation("MessageReplies")
+  reads        MessageRead[]
+  attachments  Attachment[]
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
+  @@map("Messages")
+}
+
+// 8. Message_Reads
+model MessageRead {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  readAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@index([userId])
+  @@map("Message_Reads")
+}
+
+// 9. Attachments
+model Attachment {
+  id           String   @id @default(cuid())
+  messageId    String
+  fileName     String
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  storagePath  String
+  createdAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("Attachments")
+}
+
+// 10. Calls
+model Call {
+  id             String    @id @default(cuid())
+  roomCode       String    @unique
+  title          String
+  callType       String    @default("VIDEO") // AUDIO | VIDEO | GROUP
+  status         String    @default("ACTIVE") // SCHEDULED | ACTIVE | ENDED
+  hostId         String
+  workspaceId    String?
+  conversationId String?
+  startedAt      DateTime  @default(now())
+  endedAt        DateTime?
+
+  host         User                @relation("CallHost", fields: [hostId], references: [id], onDelete: Cascade)
+  workspace    Workspace?          @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  conversation Conversation?       @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  participants CallParticipant[]
+  transcripts  MeetingTranscript[]
+  summaries    MeetingSummary[]
+
+  @@index([roomCode])
+  @@index([hostId])
+  @@map("Calls")
+}
+
+// 11. Call_Participants
+model CallParticipant {
+  id           String    @id @default(cuid())
+  callId       String
+  userId       String
+  role         String    @default("PARTICIPANT") // HOST | CO_HOST | PARTICIPANT
+  isAudioMuted Boolean   @default(false)
+  isVideoOff   Boolean   @default(false)
+  joinedAt     DateTime  @default(now())
+  leftAt       DateTime?
+
+  call Call @relation(fields: [callId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([callId, userId])
+  @@index([userId])
+  @@map("Call_Participants")
+}
+
+// 12. Notifications
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String   // MESSAGE | MENTION | CALL | WORKSPACE | SYSTEM
+  title     String
+  body      String
+  link      String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@map("Notifications")
+}
+
+// 13. Meeting_Transcripts
+model MeetingTranscript {
+  id          String   @id @default(cuid())
+  callId      String
+  speakerName String
+  text        String
+  timestampMs Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  call Call @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@index([callId])
+  @@map("Meeting_Transcripts")
+}
+
+// 14. Meeting_Summaries
+model MeetingSummary {
+  id              String   @id @default(cuid())
+  callId          String
+  summary         String
+  keyPointsJson   String   @default("[]")
+  actionItemsJson String   @default("[]")
+  modelUsed       String   @default("local-extractive")
+  createdAt       DateTime @default(now())
+
+  call Call @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@index([callId])
+  @@map("Meeting_Summaries")
+}
